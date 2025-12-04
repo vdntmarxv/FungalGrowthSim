@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Fungi Growth — Fixed Final (No Recursion)</title>
+<style>
+  html,body{height:100%;margin:0;background:#000;color:#fff;font-family:Inter,system-ui,Arial}
+  #controls{position:fixed;left:12px;top:12px;z-index:40;background:rgba(0,0,0,0.6);padding:12px;border-radius:8px;border:1px solid rgba(255,255,255,0.03);max-width:320px}
+  #controls label{display:block;margin-top:8px;font-size:13px}
+  button,input,select{display:block;margin:8px 0;padding:6px 8px;border-radius:6px;border:0;background:#111;color:#fff;cursor:pointer}
+  .primary{background:#19d0ff;color:#001}
+  canvas{display:block}
+  #hint{color:#9fb0c3;font-size:12px;margin-top:6px}
+</style>
+</head>
+<body>
+<div id="controls">
+  <button id="startBtn" class="primary">Start</button>
+  <button id="sprayBtn">Water Spray OFF</button>
+  <label>Spray radius <input id="sprayRadius" type="range" min="8" max="160" value="60"></label>
+  <label>Particles/frame <input id="ppf" type="number" value="120" min="1" max="2000"></label>
+  <label>Base growth chance <input id="baseChance" type="range" min="0.001" max="0.08" step="0.001" value="0.02"></label>
+  <button id="resetBtn">Reset</button>
+  <div id="hint">Click canvas to place a spore (creates 3 fungi, 6 if wet). Toggle spray and hold+drag to wet.</div>
+</div>
+<canvas id="c"></canvas>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', {alpha:false});
+
+  // state/params
+  let running = false;
+  let spraying = false;
+  let sprayRadius = Number(document.getElementById('sprayRadius').value);
+  let PPF = Number(document.getElementById('ppf').value);
+  let BASE_CHANCE = Number(document.getElementById('baseChance').value);
+
+  // coarse moisture grid for performance
+  const MOISTURE_SCALE = 6; // px per moisture cell
+  let mCols = 0, mRows = 0;
+  let moisture = null; // Float32Array length mCols*mRows
+
+  // fungus stored as set of "x,y" ints
+  const fungi = new Set();
+
+  // helpers
+  function resize(){
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    mCols = Math.ceil(canvas.width / MOISTURE_SCALE);
+    mRows = Math.ceil(canvas.height / MOISTURE_SCALE);
+    moisture = new Float32Array(mCols * mRows);
+    clearCanvas();
+    fungi.clear();
+    seedCenter();
+  }
+  window.addEventListener('resize', resize, {passive:true});
+  resize();
+
+  function clearCanvas(){ ctx.fillStyle = '#000'; ctx.fillRect(0,0,canvas.width,canvas.height); }
+  function key(x,y){ return Math.floor(x)+','+Math.floor(y); }
+
+  function seedCenter(){
+    const sx = Math.floor(canvas.width/2);
+    const sy = Math.floor(canvas.height/2);
+    fungi.add(key(sx,sy));
+    // draw visible seed
+    ctx.fillStyle = '#fff'; ctx.fillRect(sx-2, sy-2, 5, 5);
+  }
+
+  function drawFungus(x,y){ ctx.fillStyle = `rgb(0,${150+Math.floor(Math.random()*80)},0)`; ctx.fillRect(x-1,y-1,3,3); }
+  function drawSpore(x,y){ ctx.fillStyle = '#fff'; ctx.fillRect(x-3,y-3,7,7); }
+  function drawWaterVis(x,y,intensity){ ctx.fillStyle = `rgba(80,170,255,${Math.min(0.6,intensity)})`; ctx.fillRect(x-2,y-2,4,4); }
+
+  function mIndex(mx,my){ return mx + my * mCols; }
+  function addMoistureAtScreen(x,y,amount){
+    const cx = Math.floor(x / MOISTURE_SCALE);
+    const cy = Math.floor(y / MOISTURE_SCALE);
+    const r = Math.ceil(sprayRadius / MOISTURE_SCALE);
+    for(let dx=-r; dx<=r; dx++){
+      for(let dy=-r; dy<=r; dy++){
+        const mx = cx + dx, my = cy + dy;
+        if(mx<0||my<0||mx>=mCols||my>=mRows) continue;
+        const d = Math.hypot(dx,dy);
+        if(d <= r){
+          const idx = mIndex(mx,my);
+          moisture[idx] = Math.min(1, moisture[idx] + amount * Math.max(0, 1 - d/r));
+        }
+      }
+    }
+  }
+
+  function getMoistureAtScreen(x,y){
+    const mx = Math.floor(x / MOISTURE_SCALE), my = Math.floor(y / MOISTURE_SCALE);
+    if(mx<0||my<0||mx>=mCols||my>=mRows) return 0; return moisture[mIndex(mx,my)];
+  }
+
+  // place spore: creates spore marker + spawn burst (3 dry / 6 wet)
+  function placeSpore(screenX, screenY){
+    const x = Math.floor(screenX), y = Math.floor(screenY);
+    const k = key(x,y);
+    fungi.add(k);
+    drawSpore(x,y);
+    spawnBurst(x,y);
+  }
+
+  function spawnBurst(x,y){
+    const m = getMoistureAtScreen(x,y);
+    const count = m > 0.2 ? 6 : 3; // user requirement
+    for(let i=0;i<count;i++){
+      const ang = Math.random()*Math.PI*2;
+      const dist = 2 + Math.random()*5;
+      const nx = Math.floor(x + Math.cos(ang)*dist);
+      const ny = Math.floor(y + Math.sin(ang)*dist);
+      const kk = key(nx,ny);
+      if(!fungi.has(kk)){
+        fungi.add(kk);
+        // wet regions draw slightly bluer
+        const localM = getMoistureAtScreen(nx,ny);
+        if(localM>0.2) ctx.fillStyle = `rgb(0,${120+Math.floor(localM*120)},0)`;
+        else ctx.fillStyle = `rgb(0,${150+Math.floor(Math.random()*80)},0)`;
+        ctx.fillRect(nx-1,ny-1,3,3);
+      }
+    }
+  }
+
+  // spawn particle near existing fungus for organic growth
+  function spawnParticleNearFungus(){
+    if(fungi.size === 0) return { x: canvas.width/2, y: canvas.height/2 };
+    const arr = Array.from(fungi);
+    const k = arr[Math.floor(Math.random()*arr.length)];
+    const [fx,fy] = k.split(',').map(Number);
+    const angle = Math.random()*Math.PI*2; const dist = 4 + Math.random()*10;
+    return { x: fx + Math.cos(angle)*dist, y: fy + Math.sin(angle)*dist };
+  }
+
+  // growth step: each fungus can propagate to neighbors; water multiplies growth chance by 5x
+  function growStep(){
+    const newF = [];
+    for(const k of fungi){
+      const [xs,ys] = k.split(',').map(Number);
+      const nbs = [[1,0],[-1,0],[0,1],[0,-1]];
+      for(const [dx,dy] of nbs){
+        const nx = xs+dx, ny = ys+dy; const nk = key(nx,ny);
+        if(fungi.has(nk)) continue;
+        let chance = BASE_CHANCE; // base
+        const localM = getMoistureAtScreen(nx,ny);
+        if(localM > 0.1) chance *= 5; // water → 5x
+        if(Math.random() < chance) newF.push([nx,ny]);
+      }
+    }
+    // add new fungi and each new fungus behaves like a spore => spawnBurst
+    for(const [x,y] of newF){
+      const kk = key(x,y);
+      if(!fungi.has(kk)){
+        fungi.add(kk);
+        // draw
+        const localM = getMoistureAtScreen(x,y);
+        if(localM>0.2) ctx.fillStyle = `rgb(0,${120+Math.floor(localM*120)},0)`;
+        else ctx.fillStyle = `rgb(0,${150+Math.floor(Math.random()*80)},0)`;
+        ctx.fillRect(x-1,y-1,3,3);
+        // each new fungus creates a small burst (propagation)
+        spawnBurst(x,y);
+      }
+    }
+  }
+
+  // water lifecycle: fade and optional overlay
+  function updateMoisture(){
+    for(let i=0;i<moisture.length;i++){
+      moisture[i] = Math.max(0, moisture[i] - 0.0034); // evaporation
+    }
+    // draw subtle moisture overlay (coarse cells)
+    ctx.save(); ctx.globalCompositeOperation='destination-over';
+    for(let my=0; my<mRows; my++){
+      for(let mx=0; mx<mCols; mx++){
+        const v = moisture[mIndex(mx,my)];
+        if(v>0.01){
+          ctx.fillStyle = `rgba(80,170,255,${Math.min(0.45, v*0.9)})`;
+          ctx.fillRect(mx*MOISTURE_SCALE, my*MOISTURE_SCALE, MOISTURE_SCALE, MOISTURE_SCALE);
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  // UI & interaction
+  let sprayModeActive = false;
+  document.getElementById('startBtn').addEventListener('click', ()=>{ running = !running; document.getElementById('startBtn').innerText = running? 'Stop':'Start'; });
+  document.getElementById('sprayBtn').addEventListener('click', ()=>{ spraying = !spraying; document.getElementById('sprayBtn').innerText = spraying? 'Water Spray ON':'Water Spray OFF'; });
+  document.getElementById('resetBtn').addEventListener('click', ()=>{ clearCanvas(); fungi.clear(); moisture.fill(0); seedCenter(); });
+  document.getElementById('sprayRadius').addEventListener('input', (e)=>{ sprayRadius = Number(e.target.value); });
+  document.getElementById('ppf').addEventListener('input', (e)=>{ PPF = Math.max(1, Number(e.target.value)); });
+  document.getElementById('baseChance').addEventListener('input', (e)=>{ BASE_CHANCE = Number(e.target.value); });
+
+  // pointer handling
+  let pointerDown = false;
+  canvas.addEventListener('pointerdown', (e)=>{ pointerDown = true; if(spraying) doSprayAt(e.clientX, e.clientY); });
+  canvas.addEventListener('pointerup', ()=>{ pointerDown = false; });
+  canvas.addEventListener('pointermove', (e)=>{ if(pointerDown && spraying) doSprayAt(e.clientX, e.clientY); });
+  canvas.addEventListener('click', (e)=>{ if(!spraying) placeSpore(e.clientX, e.clientY); });
+
+  function doSprayAt(x,y){
+    addMoistureAtScreen(x,y, 0.45);
+    drawWaterVis(x,y,1);
+  }
+
+  // main loop: spawn particles near fungi to encourage organic growth, then run growth step when running
+  function step(){
+    // spawn some particles (unused here but reserved for future walker logic)
+    for(let i=0;i<Math.max(1, Math.floor(PPF/20)); i++) spawnParticleNearFungus();
+
+    if(running) growStep();
+
+    // moisture overlay and fade
+    updateMoisture();
+
+    requestAnimationFrame(step);
+  }
+
+  // debug helpers
+  window._fungi = fungi; window._moisture = moisture;
+
+  // start loop
+  step();
+})();
+</script>
+</body>
+</html>
